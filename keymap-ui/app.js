@@ -48,6 +48,7 @@
   const MOD_KEYS = ['LGUI', 'LCTRL', 'LALT', 'LSHFT', 'RGUI', 'RCTRL', 'RALT', 'RSHFT'];
 
   const state = {
+    repo: null,
     filePath: '',
     originalText: '',
     model: null,
@@ -74,9 +75,26 @@
   function setDirty(flag) {
     state.dirty = flag;
     const el = $('fileStatus');
-    const name = state.filePath || 'Pasted keymap';
+    let name = 'No git repository linked';
+    if (state.repo?.linked) {
+      name = `${state.repo.repoUrl} (${state.repo.branch}) • ${state.repo.keymapRelPath}`;
+    } else if (state.filePath) {
+      name = state.filePath;
+    }
     el.textContent = flag ? `${name} • unsaved changes` : name;
     el.classList.toggle('dirty', flag);
+  }
+
+  function updateRepoUi(repoInfo) {
+    state.repo = repoInfo && repoInfo.linked ? repoInfo : null;
+    const actionsLink = $('btnActionsLink');
+    if (state.repo?.actionsUrl) {
+      actionsLink.href = state.repo.actionsUrl;
+      actionsLink.classList.remove('hidden');
+    } else {
+      actionsLink.classList.add('hidden');
+    }
+    setDirty(state.dirty);
   }
 
   function getGeneratedText() {
@@ -701,6 +719,48 @@
     renderAll();
   }
 
+  function openLinkRepoModal() {
+    $('linkRepoError').classList.add('hidden');
+    $('linkRepoError').textContent = '';
+    $('repoUrlInput').value = state.repo?.repoUrl || '';
+    $('repoBranchInput').value = state.repo?.branch || '';
+    $('repoKeymapPathInput').value = state.repo?.keymapRelPath || 'config/sofle.keymap';
+    $('btnUnlinkRepo').classList.toggle('hidden', !state.repo?.linked);
+    $('linkRepoModal').classList.remove('hidden');
+    setTimeout(() => $('repoUrlInput').focus(), 20);
+  }
+
+  async function openCommitModal() {
+    if (!state.repo?.linked) {
+      showToast('Link your git repository first', true);
+      openLinkRepoModal();
+      return;
+    }
+    if (!state.model) return;
+    $('commitError').classList.add('hidden');
+    $('commitError').textContent = '';
+    $('commitTargetInfo').textContent =
+      `Target: ${state.repo.repoUrl} → branch "${state.repo.branch}" → ${state.repo.keymapRelPath}`;
+    $('commitMessageInput').value = '';
+    $('commitDiffPreview').textContent = 'Generating diff...';
+    $('commitModal').classList.remove('hidden');
+    setTimeout(() => $('commitMessageInput').focus(), 20);
+
+    try {
+      const content = getGeneratedText();
+      const res = await fetch('/api/keymap/diff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || 'Failed to compute diff');
+      $('commitDiffPreview').textContent = data.diff ? data.diff : '(No changes compared to remote HEAD)';
+    } catch (err) {
+      $('commitDiffPreview').textContent = `Could not generate diff: ${err.message}`;
+    }
+  }
+
   async function init() {
     try {
       const [behRes, keyRes, kmRes] = await Promise.all([
@@ -710,10 +770,17 @@
       ]);
       state.behaviors = await behRes.json();
       state.keycodes = await keyRes.json();
+      renderKeycodePicker();
+
       const kmData = await kmRes.json();
       if (kmData.error) throw new Error(kmData.error);
-      loadKeymapText(kmData.content, kmData.path);
-      renderKeycodePicker();
+      if (kmData.linked) {
+        updateRepoUi(kmData);
+        loadKeymapText(kmData.content, kmData.keymapRelPath);
+      } else {
+        updateRepoUi(null);
+        openLinkRepoModal();
+      }
     } catch (err) {
       showToast(`Load error: ${err.message}`, true);
     }
@@ -919,16 +986,72 @@
     });
   });
 
-  // Topbar actions
+  // Topbar & Git repo actions
+  $('btnLinkRepo').addEventListener('click', openLinkRepoModal);
+  $('btnCloseLinkRepo').addEventListener('click', () => $('linkRepoModal').classList.add('hidden'));
+
+  $('btnConfirmLinkRepo').addEventListener('click', async () => {
+    const btn = $('btnConfirmLinkRepo');
+    const errEl = $('linkRepoError');
+    errEl.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Cloning & syncing...';
+    try {
+      const res = await fetch('/api/repo/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          repoUrl: $('repoUrlInput').value,
+          branch: $('repoBranchInput').value,
+          keymapRelPath: $('repoKeymapPathInput').value,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || data.error) throw new Error(data.error || 'Failed to link repository');
+      updateRepoUi(data);
+      loadKeymapText(data.content, data.keymapRelPath);
+      $('linkRepoModal').classList.add('hidden');
+      showToast(`Linked ${data.repoUrl} (${data.branch})`);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Link & Load Keymap';
+    }
+  });
+
+  $('btnUnlinkRepo').addEventListener('click', async () => {
+    try {
+      await fetch('/api/repo/unlink', { method: 'POST' });
+      updateRepoUi(null);
+      state.originalText = '';
+      state.model = null;
+      state.filePath = '';
+      setDirty(false);
+      renderAll();
+      $('linkRepoModal').classList.add('hidden');
+      showToast('Unlinked git repository');
+    } catch (err) {
+      showToast(`Unlink failed: ${err.message}`, true);
+    }
+  });
+
   $('btnReload').addEventListener('click', async () => {
+    if (!state.repo?.linked) {
+      openLinkRepoModal();
+      return;
+    }
+    if (state.dirty && !confirm('Discard unsaved changes and pull latest from git?')) return;
     try {
       const res = await fetch('/api/keymap');
       const data = await res.json();
-      if (data.error) throw new Error(data.error);
-      loadKeymapText(data.content, data.path);
-      showToast('Reloaded sofle.keymap from disk');
+      if (!res.ok || data.error) throw new Error(data.error || 'Pull failed');
+      updateRepoUi(data);
+      loadKeymapText(data.content, data.keymapRelPath);
+      showToast(`Pulled latest (${data.commitHash}) from ${data.branch}`);
     } catch (err) {
-      showToast(`Reload failed: ${err.message}`, true);
+      showToast(`Pull failed: ${err.message}`, true);
     }
   });
 
@@ -942,22 +1065,53 @@
   $('btnCopy').addEventListener('click', copyGeneratedKeymap);
   $('btnCopyRawView').addEventListener('click', copyGeneratedKeymap);
 
-  $('btnSave').addEventListener('click', async () => {
+  $('btnSave').addEventListener('click', openCommitModal);
+  $('btnCloseCommit').addEventListener('click', () => $('commitModal').classList.add('hidden'));
+  $('btnCancelCommit').addEventListener('click', () => $('commitModal').classList.add('hidden'));
+
+  async function submitCommitAndPush() {
+    const commitMessage = $('commitMessageInput').value.trim();
+    const errEl = $('commitError');
+    errEl.classList.add('hidden');
+    if (!commitMessage) {
+      errEl.textContent = 'Please enter a commit message.';
+      errEl.classList.remove('hidden');
+      $('commitMessageInput').focus();
+      return;
+    }
+
+    const btn = $('btnConfirmCommit');
+    btn.disabled = true;
+    btn.textContent = 'Pushing...';
     try {
       const content = getGeneratedText();
       const res = await fetch('/api/keymap', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
+        body: JSON.stringify({ content, commitMessage }),
       });
       const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Save failed');
+      if (!res.ok || data.error) throw new Error(data.error || 'Commit & push failed');
       state.originalText = content;
       setDirty(false);
-      showToast('Saved directly to sofle.keymap');
+      $('commitModal').classList.add('hidden');
+      if (data.unchanged) {
+        showToast('No changes to commit');
+      } else {
+        showToast(`Pushed ${data.commitHash} to ${data.branch}`);
+      }
     } catch (err) {
-      showToast(`Save failed: ${err.message}`, true);
+      errEl.textContent = err.message;
+      errEl.classList.remove('hidden');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Commit & Push';
     }
+  }
+
+  $('btnConfirmCommit').addEventListener('click', submitCommitAndPush);
+  $('commitMessageInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitCommitAndPush();
   });
 
   $('btnPasteModal').addEventListener('click', () => {

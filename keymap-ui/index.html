@@ -20,10 +20,12 @@
     </nav>
 
     <div class="actions">
-      <button class="btn secondary" id="btnReload" title="Reload from disk">Reload</button>
+      <button class="btn secondary" id="btnLinkRepo" title="Link or switch git repository">Link Git Repo</button>
+      <button class="btn secondary" id="btnReload" title="Pull latest from linked git repo">Pull Latest</button>
       <button class="btn secondary" id="btnPasteModal" title="Paste a .keymap file">Paste</button>
       <button class="btn primary" id="btnCopy" title="Copy updated sofle.keymap to clipboard">Copy sofle.keymap</button>
-      <button class="btn accent" id="btnSave" title="Write directly to sofle.keymap">Save to File</button>
+      <button class="btn accent" id="btnSave" title="Commit and push changes to linked git repo">Commit &amp; Push</button>
+      <a class="btn small secondary hidden" id="btnActionsLink" target="_blank" rel="noopener noreferrer">Actions ↗</a>
     </div>
   </header>
 
@@ -174,6 +176,64 @@
       </div>
     </section>
   </main>
+
+  <!-- LINK GIT REPO MODAL -->
+  <div class="modal-backdrop hidden" id="linkRepoModal">
+    <div class="modal modal-compact">
+      <div class="modal-head">
+        <h3>Link Sofle Git Repository</h3>
+        <button class="btn small secondary" id="btnCloseLinkRepo">Close</button>
+      </div>
+      <div class="modal-body-stack">
+        <p class="modal-help">
+          Connect your ZMK config git repository. The editor clones it into an isolated workspace, loads your keymap, and pushes commits directly when you save.
+        </p>
+        <div class="field-group">
+          <label for="repoUrlInput">Git Repository URL or <code>owner/repo</code></label>
+          <input type="text" id="repoUrlInput" placeholder="e.g. GramopadhyeMayuresh/sofle or git@github.com:user/sofle.git" spellcheck="false" />
+        </div>
+        <div class="field-row">
+          <div class="field-group">
+            <label for="repoBranchInput">Branch (optional)</label>
+            <input type="text" id="repoBranchInput" placeholder="Default branch (e.g. main)" spellcheck="false" />
+          </div>
+          <div class="field-group">
+            <label for="repoKeymapPathInput">Keymap path in repo</label>
+            <input type="text" id="repoKeymapPathInput" value="config/sofle.keymap" spellcheck="false" />
+          </div>
+        </div>
+        <div class="modal-error hidden" id="linkRepoError"></div>
+      </div>
+      <div class="modal-foot space-between">
+        <button class="btn danger hidden" id="btnUnlinkRepo">Unlink Repo</button>
+        <button class="btn primary" id="btnConfirmLinkRepo">Link &amp; Load Keymap</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- COMMIT & PUSH MODAL -->
+  <div class="modal-backdrop hidden" id="commitModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Commit &amp; Push to Git</h3>
+        <button class="btn small secondary" id="btnCloseCommit">Close</button>
+      </div>
+      <div class="commit-target" id="commitTargetInfo"></div>
+      <div class="field-group">
+        <label for="commitMessageInput">Commit Message</label>
+        <input type="text" id="commitMessageInput" placeholder="e.g. Update Sofle keymap &amp; add macros" />
+      </div>
+      <div class="field-group diff-group">
+        <label>Changes preview (<code>git diff</code>)</label>
+        <pre class="diff-preview" id="commitDiffPreview">Loading diff...</pre>
+      </div>
+      <div class="modal-error hidden" id="commitError"></div>
+      <div class="modal-foot">
+        <button class="btn secondary" id="btnCancelCommit">Cancel</button>
+        <button class="btn accent" id="btnConfirmCommit">Commit &amp; Push</button>
+      </div>
+    </div>
+  </div>
 
   <!-- PASTE MODAL -->
   <div class="modal-backdrop hidden" id="pasteModal">
