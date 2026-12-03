@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sofle ZMK Keymap Editor</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-title">Sofle Keymap Editor</div>
+      <div class="file-status" id="fileStatus">Loading...</div>
+    </div>
+
+    <nav class="view-tabs" aria-label="Editor views">
+      <button class="tab-btn active" data-view="keymap">Keymap</button>
+      <button class="tab-btn" data-view="macros">Macros <span class="badge" id="macroCountBadge">0</span></button>
+      <button class="tab-btn" data-view="raw">Generated Keymap</button>
+    </nav>
+
+    <div class="actions">
+      <button class="btn secondary" id="btnReload" title="Reload from disk">Reload</button>
+      <button class="btn secondary" id="btnPasteModal" title="Paste a .keymap file">Paste</button>
+      <button class="btn primary" id="btnCopy" title="Copy updated sofle.keymap to clipboard">Copy sofle.keymap</button>
+      <button class="btn accent" id="btnSave" title="Write directly to sofle.keymap">Save to File</button>
+    </div>
+  </header>
+
+  <main class="main-container">
+    <!-- KEYMAP VIEW -->
+    <section id="viewKeymap" class="view active">
+      <div class="keymap-workspace">
+        <div class="keyboard-pane">
+          <div class="layer-bar">
+            <div class="layer-tabs" id="layerTabs"></div>
+            <div class="layer-actions">
+              <button class="btn small secondary" id="btnAddLayer">+ Add Layer</button>
+              <button class="btn small secondary" id="btnRenameLayer">Rename</button>
+              <button class="btn small danger" id="btnDeleteLayer">Delete</button>
+            </div>
+          </div>
+
+          <div class="keyboard-stage-wrap">
+            <div class="keyboard-stage" id="keyboardStage"></div>
+          </div>
+
+          <div class="encoders-bar" id="encodersBar">
+            <div class="encoder-card">
+              <div class="encoder-title">Left Encoder (Turn)</div>
+              <div class="encoder-fields">
+                <label>CW <input type="text" id="encLeftCw" placeholder="C_VOL_UP" /></label>
+                <label>CCW <input type="text" id="encLeftCcw" placeholder="C_VOL_DN" /></label>
+              </div>
+            </div>
+            <div class="encoder-card">
+              <div class="encoder-title">Right Encoder (Turn)</div>
+              <div class="encoder-fields">
+                <label>CW <input type="text" id="encRightCw" placeholder="C_BRIGHTNESS_INC" /></label>
+                <label>CCW <input type="text" id="encRightCcw" placeholder="C_BRIGHTNESS_DEC" /></label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="inspector-pane" id="inspectorPane">
+          <div class="inspector-header">
+            <h2 id="inspectorTitle">Select a key</h2>
+            <span class="inspector-meta" id="inspectorMeta">Click any key on the Sofle layout</span>
+          </div>
+
+          <div id="inspectorBody" class="inspector-body hidden">
+            <div class="field-group">
+              <label for="behaviorSelect">Behavior</label>
+              <select id="behaviorSelect"></select>
+            </div>
+
+            <div id="dynamicParams"></div>
+
+            <div class="field-group" id="modWrappersGroup">
+              <label>macOS / Modifier Wrappers (for keycode)</label>
+              <div class="mod-chips">
+                <label class="chip-toggle"><input type="checkbox" value="LG" class="mod-wrap" /> Cmd (LG)</label>
+                <label class="chip-toggle"><input type="checkbox" value="LC" class="mod-wrap" /> Ctrl (LC)</label>
+                <label class="chip-toggle"><input type="checkbox" value="LA" class="mod-wrap" /> Opt (LA)</label>
+                <label class="chip-toggle"><input type="checkbox" value="LS" class="mod-wrap" /> Shift (LS)</label>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label for="rawBindingInput">Raw ZMK Binding</label>
+              <div class="raw-input-row">
+                <input type="text" id="rawBindingInput" spellcheck="false" />
+                <button class="btn small secondary" id="btnApplyRaw">Apply</button>
+              </div>
+            </div>
+
+            <div class="field-group keycode-picker" id="keycodePickerGroup">
+              <label for="keycodeSearch">Keycode Picker</label>
+              <input type="search" id="keycodeSearch" placeholder="Search keys (e.g. SPACE, LEFT, C_VOL_UP, F12)..." />
+              <div class="quick-keys" id="quickKeys"></div>
+              <div class="keycode-list" id="keycodeList"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- MACROS VIEW -->
+    <section id="viewMacros" class="view">
+      <div class="macros-workspace">
+        <aside class="macros-sidebar">
+          <div class="macros-sidebar-head">
+            <h2>Macros</h2>
+            <button class="btn small primary" id="btnNewMacro">+ New</button>
+          </div>
+          <div class="macro-list" id="macroList"></div>
+          <div class="macro-quick-box">
+            <h3>Quick Text-to-Macro</h3>
+            <input type="text" id="quickTextName" placeholder="macro_name (e.g. email_sig)" />
+            <input type="text" id="quickTextValue" placeholder="Type text to convert to key taps..." />
+            <button class="btn small secondary" id="btnCreateTextMacro">Create from Text</button>
+          </div>
+        </aside>
+
+        <div class="macro-editor" id="macroEditor">
+          <div class="empty-state" id="macroEmptyState">
+            Select a macro on the left or click <strong>+ New</strong> to create one. Once created, you can assign <code>&amp;macro_name</code> to any key in the Keymap tab.
+          </div>
+          <div id="macroForm" class="hidden">
+            <div class="macro-form-head">
+              <div class="field-row">
+                <div class="field-group">
+                  <label for="macroNameInput">Macro Name (identifier)</label>
+                  <input type="text" id="macroNameInput" spellcheck="false" />
+                </div>
+                <div class="field-group small-num">
+                  <label for="macroWaitInput">wait-ms</label>
+                  <input type="number" id="macroWaitInput" min="0" step="5" />
+                </div>
+                <div class="field-group small-num">
+                  <label for="macroTapInput">tap-ms</label>
+                  <input type="number" id="macroTapInput" min="0" step="5" />
+                </div>
+              </div>
+              <button class="btn small danger" id="btnDeleteMacro">Delete Macro</button>
+            </div>
+
+            <div class="macro-steps-head">
+              <h3>Steps</h3>
+              <div class="step-add-buttons">
+                <button class="btn small secondary" data-add-step="&macro_tap">+ Tap</button>
+                <button class="btn small secondary" data-add-step="&macro_press">+ Press</button>
+                <button class="btn small secondary" data-add-step="&macro_release">+ Release</button>
+                <button class="btn small secondary" data-add-step="&macro_wait_time">+ Wait</button>
+                <button class="btn small secondary" data-add-step="&macro_pause_for_release">+ Pause</button>
+              </div>
+            </div>
+
+            <div class="macro-steps-list" id="macroStepsList"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RAW OUTPUT VIEW -->
+    <section id="viewRaw" class="view">
+      <div class="raw-view-wrap">
+        <div class="raw-view-bar">
+          <span>Live generated <code>sofle.keymap</code></span>
+          <button class="btn small primary" id="btnCopyRawView">Copy to Clipboard</button>
+        </div>
+        <textarea id="rawOutputArea" readonly spellcheck="false"></textarea>
+      </div>
+    </section>
+  </main>
+
+  <!-- PASTE MODAL -->
+  <div class="modal-backdrop hidden" id="pasteModal">
+    <div class="modal">
+      <div class="modal-head">
+        <h3>Load Keymap from Text</h3>
+        <button class="btn small secondary" id="btnClosePaste">Close</button>
+      </div>
+      <textarea id="pasteInputArea" placeholder="Paste your sofle.keymap contents here..." spellcheck="false"></textarea>
+      <div class="modal-foot">
+        <button class="btn primary" id="btnLoadPasted">Load Keymap</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/keymap-parser.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
