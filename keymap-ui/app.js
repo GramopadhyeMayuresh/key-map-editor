@@ -47,7 +47,10 @@
 
   const MOD_KEYS = ['LGUI', 'LCTRL', 'LALT', 'LSHFT', 'RGUI', 'RCTRL', 'RALT', 'RSHFT'];
 
+  const STORAGE_KEY = 'sofle_github_repo_v1';
+
   const state = {
+    backendMode: 'github', // 'server' if ./api/repo responds, else 'github' (static hosting)
     repo: null,
     filePath: '',
     originalText: '',
@@ -719,12 +722,201 @@
     renderAll();
   }
 
+  function parseGitHubRepoInput(input) {
+    const raw = (input || '').trim();
+    if (!raw) throw new Error('Enter a GitHub repository (owner/repo or URL)');
+    let m = raw.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/);
+    if (m) return { owner: m[1], repo: m[2], repoUrl: `${m[1]}/${m[2]}` };
+    m = raw.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?\/?$/);
+    if (m) return { owner: m[1], repo: m[2], repoUrl: `${m[1]}/${m[2]}` };
+    m = raw.match(/^git@github\.com:([^/]+)\/([^/]+?)(?:\.git)?$/);
+    if (m) return { owner: m[1], repo: m[2], repoUrl: `${m[1]}/${m[2]}` };
+    throw new Error('Use owner/repo or a GitHub URL (e.g. GramopadhyeMayuresh/sofle)');
+  }
+
+  function base64ToUtf8(b64) {
+    const clean = (b64 || '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+
+  function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function computeLineDiff(oldText, newText) {
+    if (oldText === newText) return '';
+    const a = oldText.split('\n');
+    const b = newText.split('\n');
+    const n = a.length;
+    const m = b.length;
+    if (n * m > 250000) {
+      return `Changed file (${n} lines -> ${m} lines)`;
+    }
+    const dp = Array.from({ length: n + 1 }, () => new Int32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? 1 + dp[i + 1][j + 1] : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const ops = [];
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        ops.push({ type: ' ', line: a[i], oldLine: i + 1, newLine: j + 1 });
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: '-', line: a[i], oldLine: i + 1 });
+        i++;
+      } else {
+        ops.push({ type: '+', line: b[j], newLine: j + 1 });
+        j++;
+      }
+    }
+    while (i < n) { ops.push({ type: '-', line: a[i], oldLine: i + 1 }); i++; }
+    while (j < m) { ops.push({ type: '+', line: b[j], newLine: j + 1 }); j++; }
+
+    const out = [];
+    const ctx = 2;
+    let idx = 0;
+    while (idx < ops.length) {
+      if (ops[idx].type === ' ') {
+        idx++;
+        continue;
+      }
+      const start = Math.max(0, idx - ctx);
+      let end = idx;
+      while (end < ops.length) {
+        if (ops[end].type !== ' ') {
+          end++;
+          continue;
+        }
+        let nextChange = end;
+        while (nextChange < ops.length && nextChange - end <= ctx * 2 && ops[nextChange].type === ' ') {
+          nextChange++;
+        }
+        if (nextChange < ops.length && ops[nextChange].type !== ' ') {
+          end = nextChange;
+        } else {
+          end = Math.min(ops.length, end + ctx);
+          break;
+        }
+      }
+      out.push(`@@ line ${ops[start].oldLine || ops[start].newLine || 1} @@`);
+      for (let k = start; k < end; k++) {
+        out.push(`${ops[k].type}${ops[k].line}`);
+      }
+      idx = end;
+    }
+    return out.join('\n');
+  }
+
+  async function githubApiFetch(apiPath, opts = {}, token = '') {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      ...(opts.headers || {}),
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`https://api.github.com${apiPath}`, {
+      ...opts,
+      headers,
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data.message ? `${data.message} (${res.status})` : `GitHub API error (${res.status})`;
+      const err = new Error(msg);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  }
+
+  function encodeRepoPath(relPath) {
+    return relPath.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
+  }
+
+  function loadGithubConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveGithubConfig(cfg) {
+    if (!cfg) {
+      localStorage.removeItem(STORAGE_KEY);
+      return;
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(cfg));
+  }
+
+  async function fetchGithubKeymap({ owner, repo, branch, keymapRelPath, token }) {
+    const repoMeta = await githubApiFetch(`/repos/${owner}/${repo}`, {}, token);
+    const targetBranch = (branch || '').trim() || repoMeta.default_branch || 'main';
+    let relPath = (keymapRelPath || 'config/sofle.keymap').replace(/^\/+/, '');
+
+    let fileData;
+    try {
+      fileData = await githubApiFetch(
+        `/repos/${owner}/${repo}/contents/${encodeRepoPath(relPath)}?ref=${encodeURIComponent(targetBranch)}`,
+        {},
+        token
+      );
+    } catch (err) {
+      if (err.status === 404 && (!keymapRelPath || keymapRelPath === 'config/sofle.keymap')) {
+        const dirItems = await githubApiFetch(
+          `/repos/${owner}/${repo}/contents/config?ref=${encodeURIComponent(targetBranch)}`,
+          {},
+          token
+        );
+        const found = Array.isArray(dirItems) ? dirItems.find((item) => item.name.endsWith('.keymap')) : null;
+        if (!found) throw new Error(`No .keymap file found in config/ on branch ${targetBranch}`);
+        relPath = found.path;
+        fileData = await githubApiFetch(
+          `/repos/${owner}/${repo}/contents/${encodeRepoPath(relPath)}?ref=${encodeURIComponent(targetBranch)}`,
+          {},
+          token
+        );
+      } else {
+        throw err;
+      }
+    }
+
+    const content = base64ToUtf8(fileData.content);
+    return {
+      linked: true,
+      owner,
+      repo,
+      repoUrl: `${owner}/${repo}`,
+      branch: targetBranch,
+      keymapRelPath: relPath,
+      sha: fileData.sha,
+      token: token || '',
+      actionsUrl: `https://github.com/${owner}/${repo}/actions`,
+      content,
+    };
+  }
+
   function openLinkRepoModal() {
     $('linkRepoError').classList.add('hidden');
     $('linkRepoError').textContent = '';
     $('repoUrlInput').value = state.repo?.repoUrl || '';
     $('repoBranchInput').value = state.repo?.branch || '';
     $('repoKeymapPathInput').value = state.repo?.keymapRelPath || 'config/sofle.keymap';
+    $('repoTokenGroup').classList.toggle('hidden', state.backendMode === 'server');
+    if (state.backendMode === 'github') {
+      $('repoTokenInput').value = state.repo?.token || loadGithubConfig()?.token || '';
+    }
     $('btnUnlinkRepo').classList.toggle('hidden', !state.repo?.linked);
     $('linkRepoModal').classList.remove('hidden');
     setTimeout(() => $('repoUrlInput').focus(), 20);
@@ -748,41 +940,82 @@
 
     try {
       const content = getGeneratedText();
-      const res = await fetch('/api/keymap/diff', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Failed to compute diff');
-      $('commitDiffPreview').textContent = data.diff ? data.diff : '(No changes compared to remote HEAD)';
+      if (state.backendMode === 'server') {
+        const res = await fetch('./api/keymap/diff', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || 'Failed to compute diff');
+        $('commitDiffPreview').textContent = data.diff ? data.diff : '(No changes compared to remote HEAD)';
+      } else {
+        const diff = computeLineDiff(state.originalText, content);
+        $('commitDiffPreview').textContent = diff || '(No changes compared to loaded file)';
+      }
     } catch (err) {
       $('commitDiffPreview').textContent = `Could not generate diff: ${err.message}`;
     }
   }
 
+  async function detectBackendMode() {
+    try {
+      const res = await fetch('./api/repo', { cache: 'no-store' });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        state.backendMode = 'server';
+        return;
+      }
+    } catch {
+      // Ignore network/404 and fall back to browser GitHub API mode
+    }
+    state.backendMode = 'github';
+  }
+
   async function init() {
     try {
-      const [behRes, keyRes, kmRes] = await Promise.all([
-        fetch('/data/zmk-behaviors.json'),
-        fetch('/data/zmk-keycodes.json'),
-        fetch('/api/keymap'),
+      const [behRes, keyRes] = await Promise.all([
+        fetch('./data/zmk-behaviors.json'),
+        fetch('./data/zmk-keycodes.json'),
+        detectBackendMode(),
       ]);
       state.behaviors = await behRes.json();
       state.keycodes = await keyRes.json();
       renderKeycodePicker();
 
-      const kmData = await kmRes.json();
-      if (kmData.error) throw new Error(kmData.error);
-      if (kmData.linked) {
-        updateRepoUi(kmData);
-        loadKeymapText(kmData.content, kmData.keymapRelPath);
+      if (state.backendMode === 'server') {
+        const kmRes = await fetch('./api/keymap', { cache: 'no-store' });
+        const kmData = await kmRes.json();
+        if (kmData.error) throw new Error(kmData.error);
+        if (kmData.linked) {
+          updateRepoUi(kmData);
+          loadKeymapText(kmData.content, kmData.keymapRelPath);
+        } else {
+          updateRepoUi(null);
+          openLinkRepoModal();
+        }
       } else {
-        updateRepoUi(null);
-        openLinkRepoModal();
+        const saved = loadGithubConfig();
+        if (saved && saved.owner && saved.repo) {
+          const loaded = await fetchGithubKeymap(saved);
+          saveGithubConfig({
+            owner: loaded.owner,
+            repo: loaded.repo,
+            branch: loaded.branch,
+            keymapRelPath: loaded.keymapRelPath,
+            token: loaded.token,
+          });
+          updateRepoUi(loaded);
+          loadKeymapText(loaded.content, loaded.keymapRelPath);
+        } else {
+          updateRepoUi(null);
+          openLinkRepoModal();
+        }
       }
     } catch (err) {
+      updateRepoUi(null);
       showToast(`Load error: ${err.message}`, true);
+      openLinkRepoModal();
     }
   }
 
@@ -995,23 +1228,46 @@
     const errEl = $('linkRepoError');
     errEl.classList.add('hidden');
     btn.disabled = true;
-    btn.textContent = 'Cloning & syncing...';
+    btn.textContent = state.backendMode === 'server' ? 'Cloning & syncing...' : 'Connecting to GitHub...';
     try {
-      const res = await fetch('/api/repo/link', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          repoUrl: $('repoUrlInput').value,
-          branch: $('repoBranchInput').value,
-          keymapRelPath: $('repoKeymapPathInput').value,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Failed to link repository');
-      updateRepoUi(data);
-      loadKeymapText(data.content, data.keymapRelPath);
-      $('linkRepoModal').classList.add('hidden');
-      showToast(`Linked ${data.repoUrl} (${data.branch})`);
+      if (state.backendMode === 'server') {
+        const res = await fetch('./api/repo/link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            repoUrl: $('repoUrlInput').value,
+            branch: $('repoBranchInput').value,
+            keymapRelPath: $('repoKeymapPathInput').value,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || 'Failed to link repository');
+        updateRepoUi(data);
+        loadKeymapText(data.content, data.keymapRelPath);
+        $('linkRepoModal').classList.add('hidden');
+        showToast(`Linked ${data.repoUrl} (${data.branch})`);
+      } else {
+        const { owner, repo } = parseGitHubRepoInput($('repoUrlInput').value);
+        const token = $('repoTokenInput').value.trim();
+        const data = await fetchGithubKeymap({
+          owner,
+          repo,
+          branch: $('repoBranchInput').value.trim(),
+          keymapRelPath: $('repoKeymapPathInput').value.trim(),
+          token,
+        });
+        saveGithubConfig({
+          owner: data.owner,
+          repo: data.repo,
+          branch: data.branch,
+          keymapRelPath: data.keymapRelPath,
+          token: data.token,
+        });
+        updateRepoUi(data);
+        loadKeymapText(data.content, data.keymapRelPath);
+        $('linkRepoModal').classList.add('hidden');
+        showToast(`Linked ${data.repoUrl} (${data.branch})`);
+      }
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -1023,7 +1279,11 @@
 
   $('btnUnlinkRepo').addEventListener('click', async () => {
     try {
-      await fetch('/api/repo/unlink', { method: 'POST' });
+      if (state.backendMode === 'server') {
+        await fetch('./api/repo/unlink', { method: 'POST' });
+      } else {
+        saveGithubConfig(null);
+      }
       updateRepoUi(null);
       state.originalText = '';
       state.model = null;
@@ -1044,12 +1304,19 @@
     }
     if (state.dirty && !confirm('Discard unsaved changes and pull latest from git?')) return;
     try {
-      const res = await fetch('/api/keymap');
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Pull failed');
-      updateRepoUi(data);
-      loadKeymapText(data.content, data.keymapRelPath);
-      showToast(`Pulled latest (${data.commitHash}) from ${data.branch}`);
+      if (state.backendMode === 'server') {
+        const res = await fetch('./api/keymap', { cache: 'no-store' });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || 'Pull failed');
+        updateRepoUi(data);
+        loadKeymapText(data.content, data.keymapRelPath);
+        showToast(`Pulled latest (${data.commitHash}) from ${data.branch}`);
+      } else {
+        const data = await fetchGithubKeymap(state.repo);
+        updateRepoUi(data);
+        loadKeymapText(data.content, data.keymapRelPath);
+        showToast(`Pulled latest from ${data.branch}`);
+      }
     } catch (err) {
       showToast(`Pull failed: ${err.message}`, true);
     }
@@ -1085,23 +1352,58 @@
     btn.textContent = 'Pushing...';
     try {
       const content = getGeneratedText();
-      const res = await fetch('/api/keymap', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content, commitMessage }),
-      });
-      const data = await res.json();
-      if (!res.ok || data.error) throw new Error(data.error || 'Commit & push failed');
-      state.originalText = content;
-      setDirty(false);
-      $('commitModal').classList.add('hidden');
-      if (data.unchanged) {
-        showToast('No changes to commit');
+      if (state.backendMode === 'server') {
+        const res = await fetch('./api/keymap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content, commitMessage }),
+        });
+        const data = await res.json();
+        if (!res.ok || data.error) throw new Error(data.error || 'Commit & push failed');
+        state.originalText = content;
+        setDirty(false);
+        $('commitModal').classList.add('hidden');
+        if (data.unchanged) {
+          showToast('No changes to commit');
+        } else {
+          showToast(`Pushed ${data.commitHash} to ${data.branch}`);
+        }
       } else {
-        showToast(`Pushed ${data.commitHash} to ${data.branch}`);
+        if (!state.repo?.token) {
+          throw new Error('GitHub Personal Access Token required to push. Click "Link Git Repo" and add a Fine-grained PAT (Contents: Read & Write).');
+        }
+        if (content === state.originalText) {
+          $('commitModal').classList.add('hidden');
+          showToast('No changes to commit');
+          return;
+        }
+        const putData = await githubApiFetch(
+          `/repos/${state.repo.owner}/${state.repo.repo}/contents/${encodeRepoPath(state.repo.keymapRelPath)}`,
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: commitMessage,
+              content: utf8ToBase64(content),
+              sha: state.repo.sha,
+              branch: state.repo.branch,
+            }),
+          },
+          state.repo.token
+        );
+        state.repo.sha = putData.content?.sha || state.repo.sha;
+        state.originalText = content;
+        setDirty(false);
+        $('commitModal').classList.add('hidden');
+        const shortCommit = (putData.commit?.sha || '').slice(0, 7);
+        showToast(`Pushed ${shortCommit} to ${state.repo.branch}`);
       }
     } catch (err) {
-      errEl.textContent = err.message;
+      if (err.status === 409) {
+        errEl.textContent = 'Remote file changed since you loaded it. Click "Pull Latest" (or copy your keymap first) and retry.';
+      } else {
+        errEl.textContent = err.message;
+      }
       errEl.classList.remove('hidden');
     } finally {
       btn.disabled = false;

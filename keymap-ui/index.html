@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Sofle ZMK Keymap Editor</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="topbar">
@@ -185,12 +185,12 @@
         <button class="btn small secondary" id="btnCloseLinkRepo">Close</button>
       </div>
       <div class="modal-body-stack">
-        <p class="modal-help">
-          Connect your ZMK config git repository. The editor clones it into an isolated workspace, loads your keymap, and pushes commits directly when you save.
+        <p class="modal-help" id="linkRepoHelp">
+          Connect your ZMK config GitHub repository to load, edit, commit, and push your keymap directly from your browser.
         </p>
         <div class="field-group">
-          <label for="repoUrlInput">Git Repository URL or <code>owner/repo</code></label>
-          <input type="text" id="repoUrlInput" placeholder="e.g. GramopadhyeMayuresh/sofle or git@github.com:user/sofle.git" spellcheck="false" />
+          <label for="repoUrlInput">GitHub Repository (<code>owner/repo</code> or URL)</label>
+          <input type="text" id="repoUrlInput" placeholder="e.g. GramopadhyeMayuresh/sofle or https://github.com/user/sofle" spellcheck="false" />
         </div>
         <div class="field-row">
           <div class="field-group">
@@ -201,6 +201,11 @@
             <label for="repoKeymapPathInput">Keymap path in repo</label>
             <input type="text" id="repoKeymapPathInput" value="config/sofle.keymap" spellcheck="false" />
           </div>
+        </div>
+        <div class="field-group" id="repoTokenGroup">
+          <label for="repoTokenInput">GitHub Fine-grained PAT (saved only in this browser's localStorage)</label>
+          <input type="password" id="repoTokenInput" placeholder="github_pat_... (Contents: Read &amp; Write on your Sofle repo)" autocomplete="off" spellcheck="false" />
+          <span class="field-hint">Optional for public repos if just viewing; required for private repos and Commit &amp; Push.</span>
         </div>
         <div class="modal-error hidden" id="linkRepoError"></div>
       </div>
@@ -251,7 +256,7 @@
 
   <div class="toast hidden" id="toast"></div>
 
-  <script src="/keymap-parser.js"></script>
-  <script src="/app.js"></script>
+  <script src="./keymap-parser.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>
